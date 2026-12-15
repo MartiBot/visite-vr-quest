@@ -54,6 +54,9 @@ ul{padding-left:18px;margin:6px 0;color:var(--mute);font-size:13px}
   <label>Matière <select id="selMat"></select></label>
   <label>Couleur <input type="color" id="selCol"></label>
 
+  <label>Rendu maquette (blanc-gris) <input type="checkbox" id="mono"></label>
+  <div class="note">En mode maquette, seuls les éléments dont tu choisis la matière ou la couleur sont colorés.</div>
+
   <h2>Plan</h2>
   <label>Fichier DXF <input type="file" id="file" accept=".dxf,.dwg" style="width:180px;font-size:13px"></label>
   <div class="note" id="planInfo"></div>
@@ -147,7 +150,7 @@ function defLayer(name) {
 }
 function defaults() {
   return {
-    levelH: 270, slab: 20, ref: null, layers: {}, el: {}, lines: true,
+    mono: true, levelH: 270, slab: 20, ref: null, layers: {}, el: {}, lines: true,
     roof: { on: true, p: 45, o: 60, k: 80, d: 'b' },
     sun: 2.5, amb: 0.8, shadow: true, opa: 0.6,
     lamps: [{ on: true, lm: 900, k: 2700, pos: null }, { on: true, lm: 900, k: 3000, pos: null }, { on: false, lm: 700, k: 2700, pos: null }],
@@ -252,7 +255,9 @@ function makeTex(kind) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return (texCache[kind] = t);
 }
-function makeMat(pi, col, rep) {
+const MONO = '#dedcd7', MONO_T = '#b8bab4';
+function makeMat(pi, col, rep, explicit, terr) {
+  if (S.mono && !explicit) return new THREE.MeshStandardMaterial({ color: terr ? MONO_T : MONO, roughness: 0.95, metalness: 0 });
   const P = PRESETS[pi] || PRESETS[6];
   const m = new THREE.MeshStandardMaterial({ color: col || P.c, roughness: 0.88, metalness: 0 });
   if (P.t) {
@@ -278,8 +283,8 @@ const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 5
 const rig = new THREE.Group(); scene.add(rig); rig.add(camera);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-const hemi = new THREE.HemisphereLight('#dfeaf7', '#5d6b45', 1); scene.add(hemi);
-const sun = new THREE.DirectionalLight('#fff3df', 2.5); sun.position.set(-15, 25, 12);
+const hemi = new THREE.HemisphereLight('#f4f6f8', '#8d8d89', 1); scene.add(hemi);
+const sun = new THREE.DirectionalLight('#fffaf2', 2.5); sun.position.set(-15, 25, 12);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 80 });
 sun.shadow.autoUpdate = false; sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
@@ -288,11 +293,12 @@ const model = new THREE.Group(); scene.add(model);
 const lampG = new THREE.Group(); model.add(lampG);
 let built = new THREE.Group(); model.add(built);
 
+let inAR = false;
 let elements = [], floors = [], selected = null, hidden = [], house = null, terrainMesh = null, linesG = null;
 
 function element(mesh, id, label, defP, rep) {
   const o = S.el[id] || {};
-  mesh.material = makeMat(o.p ?? defP, o.c, rep);
+  mesh.material = makeMat(o.p ?? defP, o.c, rep, o.p !== undefined || !!o.c, id === 'terrain');
   mesh.userData = { id, label, defP, rep };
   mesh.castShadow = mesh.receiveShadow = true;
   mesh.visible = !o.h;
@@ -411,8 +417,9 @@ function build() {
     const col = L.lvl === '0' ? '#3fa7b5' : L.lvl === '1' ? '#5bbf5b' : '#5b7fe0';
     linesG.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: col })));
   }
+  SKY.set(S.mono ? '#e4e7ea' : '#a9c8e8'); if (!inAR) scene.background = SKY;
   placeLamps(); applyLights(); applyOpacity(); updateSelUI();
-  sun.shadow.needsUpdate = true;
+  shadowsDirty();
   $('planInfo').textContent = `${PLAN.name} : ${PLAN.ents.length} entités, ${Object.keys(S.layers).length} calques, ${elements.length} éléments 3D générés.`;
 }
 
@@ -450,8 +457,8 @@ function buildRoof(H, LH) {
 /* ---------- Lumières ---------- */
 const lamps = [0, 1, 2].map(() => {
   const l = new THREE.PointLight('#fff', 50, 0, 2);
-  const b = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 8), new THREE.MeshBasicMaterial({ color: '#fff' }));
-  l.add(b); lampG.add(l); return l;
+  l.castShadow = true; l.shadow.mapSize.set(512, 512); l.shadow.autoUpdate = false; l.shadow.bias = -0.002; l.shadow.camera.near = 0.05;
+  lampG.add(l); return l;
 });
 function kelvin(K) {
   const t = K / 100; let r, g, b;
@@ -473,13 +480,12 @@ function applyLights() {
   lamps.forEach((l, i) => {
     const L = S.lamps[i], c = kelvin(L.k);
     l.visible = L.on; l.color = c; l.intensity = L.lm / (4 * Math.PI);
-    l.children[0].material.color = c;
   });
-  sun.shadow.needsUpdate = true;
+  shadowsDirty();
 }
 
 /* ---------- Opacité (réalité mixte) ---------- */
-let inAR = false;
+function shadowsDirty() { sun.shadow.needsUpdate = true; lamps.forEach(l => l.shadow.needsUpdate = true); }
 function applyOpacity() {
   const o = inAR ? S.opa : 1;
   for (const m of elements) { m.material.transparent = o < 0.999; m.material.opacity = o; m.material.needsUpdate = true; }
@@ -494,9 +500,9 @@ function select(m) {
   updateSelUI(); menuDirty = true;
 }
 function setEl(id, patch) { S.el[id] = Object.assign(S.el[id] || {}, patch); save(); }
-function hideSel() { if (!selected) return; selected.visible = false; setEl(selected.userData.id, { h: true }); hidden.push(selected); select(null); sun.shadow.needsUpdate = true; }
-function undoHide() { const m = hidden.pop(); if (!m) return; m.visible = true; setEl(m.userData.id, { h: false }); select(m); sun.shadow.needsUpdate = true; }
-function showAll() { for (const m of elements) { if (m.userData.id === 'terrain' && inAR) continue; m.visible = true; if (S.el[m.userData.id]) S.el[m.userData.id].h = false; } hidden = []; save(); sun.shadow.needsUpdate = true; menuDirty = true; }
+function hideSel() { if (!selected) return; selected.visible = false; setEl(selected.userData.id, { h: true }); hidden.push(selected); select(null); shadowsDirty(); }
+function undoHide() { const m = hidden.pop(); if (!m) return; m.visible = true; setEl(m.userData.id, { h: false }); select(m); shadowsDirty(); }
+function showAll() { for (const m of elements) { if (m.userData.id === 'terrain' && inAR) continue; m.visible = true; if (S.el[m.userData.id]) S.el[m.userData.id].h = false; } hidden = []; save(); shadowsDirty(); menuDirty = true; }
 function setMat(pi, col) {
   if (!selected) return;
   const u = selected.userData;
@@ -504,7 +510,7 @@ function setMat(pi, col) {
   if (col !== undefined) setEl(u.id, { c: col });
   const o = S.el[u.id];
   selected.material.dispose();
-  selected.material = makeMat(o.p ?? u.defP, o.c, u.rep);
+  selected.material = makeMat(o.p ?? u.defP, o.c, u.rep, true, u.id === 'terrain');
   select(selected); applyOpacity();
 }
 function curPreset(m) { const o = S.el[m.userData.id] || {}; return o.p ?? m.userData.defP; }
@@ -523,7 +529,7 @@ let rebuildT;
 const rebuild = () => { save(); clearTimeout(rebuildT); rebuildT = setTimeout(build, 120); };
 function renderUI() {
   $('refX').value = S.ref ? S.ref.x.toFixed(1) : ''; $('refY').value = S.ref ? S.ref.y.toFixed(1) : ''; $('refR').value = S.ref ? S.ref.r : '';
-  $('lvlH').value = S.levelH; $('slab').value = S.slab; $('showLines').checked = S.lines;
+  $('mono').checked = S.mono; $('lvlH').value = S.levelH; $('slab').value = S.slab; $('showLines').checked = S.lines;
   $('roofOn').checked = S.roof.on; $('roofP').value = S.roof.p; $('roofO').value = S.roof.o; $('roofK').value = S.roof.k; $('roofD').value = S.roof.d;
   $('sun').value = S.sun; $('amb').value = S.amb; $('shadow').checked = S.shadow; $('opa').value = S.opa;
   $('layers').innerHTML = Object.entries(S.layers).map(([n, L], i) => `<div class="lay" data-n="${i}"><b>${esc(n)}</b><div class="g">
@@ -553,6 +559,7 @@ const num = (id, f) => $(id).addEventListener('change', e => { const v = parseFl
 num('refX', v => S.ref.x = v); num('refY', v => S.ref.y = v); num('refR', v => S.ref.r = v);
 num('lvlH', v => S.levelH = Math.max(150, v)); num('slab', v => S.slab = Math.max(1, v));
 num('roofP', v => S.roof.p = Math.min(75, Math.max(5, v))); num('roofO', v => S.roof.o = Math.max(0, v)); num('roofK', v => S.roof.k = Math.max(0, v));
+$('mono').addEventListener('change', e => { S.mono = e.target.checked; rebuild(); });
 $('roofD').addEventListener('change', e => { S.roof.d = e.target.value; rebuild(); });
 $('roofOn').addEventListener('change', e => { S.roof.on = e.target.checked; rebuild(); });
 $('showLines').addEventListener('change', e => { S.lines = e.target.checked; if (linesG) linesG.visible = S.lines; save(); });
@@ -708,6 +715,7 @@ function placeLampHere() {
   model.worldToLocal(w);
   S.lamps[lampPick].pos = [w.x, w.y, w.z]; S.lamps[lampPick].on = true;
   lampPick = (lampPick + 1) % 3;
+  SKY.set(S.mono ? '#e4e7ea' : '#a9c8e8'); if (!inAR) scene.background = SKY;
   placeLamps(); applyLights(); save();
 }
 let drag = null;
@@ -727,7 +735,7 @@ function updateDrag() {
   const rel = drag.m0.clone().sub(drag.p0); rel.applyAxisAngle(new THREE.Vector3(0, 1, 0), dy);
   model.position.copy(p).add(rel);
   model.rotation.y = drag.r0 + dy;
-  sun.shadow.needsUpdate = true;
+  shadowsDirty();
 }
 // téléportation
 const marker = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.25, 32), new THREE.MeshBasicMaterial({ color: '#e0a458', depthTest: false }));
