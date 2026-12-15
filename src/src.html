@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visite VR de la maison</title>
+<meta name="claude:search" content="Prototype WebXR pour visiter en réalité virtuelle une maison générée à partir d'un plan DXF/DWG : murs extrudés par calque, toiture, terrain. On s'y déplace à l'échelle de la pièce ou au joystick, on masque des cloisons, on change matières et lumières, et on superpose la maquette à la pièce réelle en réalité mixte avec une opacité réglable. Visionneuse 3D d'architecture pour casque Meta Quest.">
+<style>
+:root{color-scheme:dark;--bg:#14171a;--panel:#1d2227;--line:#2f363d;--ink:#eef0f2;--mute:#9aa3ab;--acc:#e0a458}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#view{position:fixed;inset:0}
+#top{position:fixed;left:12px;top:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;max-width:calc(100% - 24px);z-index:3}
+#top h1{font-size:18px;margin:0 8px 0 0;font-weight:650;text-shadow:0 1px 3px #000}
+button,select,input{font:inherit;color:var(--ink)}
+button{background:#2b3238;border:1px solid #3c454d;border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer}
+button:hover{background:#353e46}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button.main{background:var(--acc);color:#1a1206;border-color:var(--acc);font-weight:650}
+button:disabled{opacity:.45;cursor:not-allowed}
+#panel{position:fixed;right:0;top:0;bottom:0;width:min(380px,100%);background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;padding:14px 14px 40px;z-index:4;transition:transform .2s}
+#panel.off{transform:translateX(100%)}
+#panel h2{font-size:14px;margin:18px 0 8px;color:var(--acc);font-weight:650}
+#panel h2:first-child{margin-top:4px}
+label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0;color:var(--mute);font-size:14px}
+label input[type=number]{width:84px}
+input[type=number],select{background:#141a1f;border:1px solid var(--line);border-radius:6px;padding:6px;font-size:16px}
+input[type=range]{width:150px;accent-color:var(--acc)}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+.lay{border-top:1px solid var(--line);padding:8px 0}
+.lay b{display:block;font-weight:600;margin-bottom:4px;overflow-wrap:anywhere}
+.lay .g{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
+.lay .g select,.lay .g input{width:100%;font-size:14px;padding:5px}
+.note{color:var(--mute);font-size:13px;margin:6px 0}
+#msg{position:fixed;left:12px;bottom:12px;max-width:min(560px,calc(100% - 24px));background:#000c;border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:14px;z-index:3}
+#msg:empty{display:none}
+#sel{font-weight:600;color:var(--ink)}
+kbd{background:#2b3238;border-radius:4px;padding:0 5px;font-size:13px}
+ul{padding-left:18px;margin:6px 0;color:var(--mute);font-size:13px}
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="top">
+  <h1>Visite VR</h1>
+  <button id="bVR" class="main" disabled>Entrer en VR</button>
+  <button id="bAR" disabled>Réalité mixte</button>
+  <button id="bPanel">Réglages</button>
+</div>
+<div id="msg">Chargement de three.js…</div>
+<aside id="panel">
+  <h2>Élément sélectionné</h2>
+  <div id="sel">Aucun (clique sur un mur, un sol ou le toit)</div>
+  <div class="row"><button id="bHide">Masquer</button><button id="bUndo">Annuler</button><button id="bShow">Tout réafficher</button></div>
+  <label>Matière <select id="selMat"></select></label>
+  <label>Couleur <input type="color" id="selCol"></label>
+
+  <h2>Plan</h2>
+  <label>Fichier DXF <input type="file" id="file" accept=".dxf,.dwg" style="width:180px;font-size:13px"></label>
+  <div class="note" id="planInfo"></div>
+  <label>Point de référence X <input type="number" id="refX" step="1"></label>
+  <label>Point de référence Y <input type="number" id="refY" step="1"></label>
+  <label>Rotation du plan (°) <input type="number" id="refR" step="0.1"></label>
+  <div class="row"><button id="bRefAuto">Référence auto (angle de la maçonnerie)</button></div>
+  <label>Hauteur d'étage (cm) <input type="number" id="lvlH" step="5"></label>
+  <label>Épaisseur des planchers (cm) <input type="number" id="slab" step="1"></label>
+  <label>Traits de construction <input type="checkbox" id="showLines"></label>
+
+  <h2>Calques</h2>
+  <div class="note">Rôle « mur » : un contour fermé devient un mur de l'épaisseur indiquée, côté intérieur, extérieur ou centré sur le trait. Un contour fermé plus étroit que 45 cm est extrudé plein (refend, poteau).</div>
+  <div id="layers"></div>
+
+  <h2>Toiture</h2>
+  <label>Afficher <input type="checkbox" id="roofOn"></label>
+  <label>Pente (°) <input type="number" id="roofP" step="1"></label>
+  <label>Débord (cm) <input type="number" id="roofO" step="5"></label>
+  <label>Mur de comble (cm) <input type="number" id="roofK" step="5"></label>
+  <label>Sens du faîtage <select id="roofD"><option value="b">Parallèle au refend</option><option value="a">Perpendiculaire au refend</option></select></label>
+
+  <h2>Lumières</h2>
+  <label>Soleil <input type="range" id="sun" min="0" max="6" step="0.1"></label>
+  <label>Ciel (ambiance) <input type="range" id="amb" min="0" max="3" step="0.05"></label>
+  <label>Ombres du soleil <input type="checkbox" id="shadow"></label>
+  <div id="lamps"></div>
+
+  <h2>Réalité mixte</h2>
+  <label>Opacité de la maquette <input type="range" id="opa" min="0.1" max="1" step="0.05"></label>
+  <div class="note">En réalité mixte, le terrain et le ciel disparaissent et la maquette se superpose à la pièce. Le point de référence du plan est posé à l'endroit où tu as lancé la session. Garde la gâchette latérale droite pour déplacer et tourner la maquette.</div>
+
+  <h2>Manettes Quest</h2>
+  <ul>
+    <li>Joystick gauche : avancer, reculer, pas de côté</li>
+    <li>Joystick droit vers l'avant puis relâcher : téléportation sur un sol</li>
+    <li>Joystick droit gauche/droite : rotation par crans de 30°</li>
+    <li>Gâchette : sélectionner un élément, ou cliquer dans le menu</li>
+    <li><kbd>A</kbd> masquer l'élément sélectionné, <kbd>B</kbd> annuler</li>
+    <li><kbd>X</kbd> afficher ou cacher le menu (main gauche)</li>
+    <li>Gâchette latérale droite : déplacer la maquette (mode « Recaler » ou réalité mixte)</li>
+  </ul>
+  <div class="row"><button id="bReset">Réinitialiser tous les réglages</button></div>
+</aside>
+
+<script>
+/*DXF_PARSER*/
+const DEFAULT_PLAN = /*DATA*/;
+</script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+{
+const $ = id => document.getElementById(id);
+const msg = t => { $('msg').textContent = t; };
+let PLAN = DEFAULT_PLAN;
+
+/* ---------- Réglages ---------- */
+const PRESETS = [
+  { n: 'Enduit blanc', c: '#efede6', t: 'crepi', s: 1 },
+  { n: 'Bardage bois brun', c: '#6b4429', t: 'planches', s: 2 },
+  { n: 'Tuiles brunes', c: '#8a4a36', t: 'tuiles', s: 1 },
+  { n: 'Parquet chêne', c: '#c09466', t: 'parquet', s: 2 },
+  { n: 'Carrelage gris clair', c: '#d3d1ca', t: 'carrelage', s: 1.2 },
+  { n: 'Béton', c: '#a3a19c', t: 'crepi', s: 1 },
+  { n: 'Plâtre blanc', c: '#f4f2ee', t: null },
+  { n: 'Bleu ardoise', c: '#5d7894', t: null },
+  { n: 'Vert sauge', c: '#9aae93', t: null },
+  { n: 'Terracotta', c: '#c4703f', t: null },
+  { n: 'Gris anthracite', c: '#44484c', t: null },
+  { n: 'Jaune paille', c: '#e2c977', t: null },
+  { n: 'Isolant (jaune)', c: '#e8d27a', t: 'crepi', s: 0.5 },
+  { n: 'Herbe', c: '#6f8f4a', t: 'herbe', s: 4 },
+];
+const ROLES = [['mur', 'Mur'], ['lignes', 'Traits au sol'], ['terrain', 'Terrain'], ['auto', 'Auto (terrain + murs)'], ['ignorer', 'Ignorer']];
+const SIDES = [['int', 'Côté intérieur'], ['ext', 'Côté extérieur'], ['centre', 'Centré']];
+const LEVELS = [['tous', 'RDC + E1'], ['0', 'RDC'], ['1', 'E1'], ['2', 'E2 (combles)']];
+const LVLNAMES = ['RDC', 'E1', 'E2'];
+
+function defLayer(name) {
+  const n = name.toLowerCase();
+  const lv = n.startsWith('rdc') ? '0' : n.startsWith('e1') ? '1' : n.startsWith('e2') ? '2' : null;
+  if (n.includes('trait') || n.includes('constr') || n === 'defpoints') return { role: 'lignes', side: 'centre', ep: 0, lvl: lv || '0', p: 6 };
+  if (n === '0') return { role: 'auto', side: 'int', ep: 20, lvl: 'tous', p: 0 };
+  if (n.includes('maçon') || n.includes('macon')) return { role: 'mur', side: 'int', ep: 10, lvl: 'tous', p: 5 };
+  if (n.includes('doubl')) return { role: 'mur', side: 'ext', ep: 5, lvl: 'tous', p: 6 };
+  if (n.includes('isol')) return { role: 'mur', side: 'int', ep: 10, lvl: 'tous', p: 12 };
+  if (lv) return { role: 'mur', side: 'centre', ep: 7, lvl: lv, p: 6 };
+  return { role: 'lignes', side: 'centre', ep: 0, lvl: '0', p: 6 };
+}
+function defaults() {
+  return {
+    levelH: 270, slab: 20, ref: null, layers: {}, el: {}, lines: true,
+    roof: { on: true, p: 45, o: 60, k: 80, d: 'b' },
+    sun: 2.5, amb: 0.8, shadow: true, opa: 0.6,
+    lamps: [{ on: true, lm: 900, k: 2700, pos: null }, { on: true, lm: 900, k: 3000, pos: null }, { on: false, lm: 700, k: 2700, pos: null }],
+  };
+}
+const key = () => 'vrhouse:' + PLAN.name;
+let S;
+function loadS() {
+  S = defaults();
+  try { const j = JSON.parse(localStorage.getItem(key()) || 'null'); if (j) S = Object.assign(S, j, { roof: Object.assign(S.roof, j.roof || {}) }); } catch (e) {}
+  for (const e of PLAN.ents) if (!S.layers[e.l]) S.layers[e.l] = defLayer(e.l);
+}
+let saveT;
+function save() { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(key(), JSON.stringify(S)); } catch (e) {} }, 300); }
+
+/* ---------- Géométrie 2D ---------- */
+const area = p => { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length]; a += p[i][0] * q[1] - q[0] * p[i][1]; } return a / 2; };
+const centroid = p => { let x = 0, y = 0; for (const q of p) { x += q[0]; y += q[1]; } return [x / p.length, y / p.length]; };
+function inPoly(pt, p) {
+  let c = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    if ((p[i][1] > pt[1]) !== (p[j][1] > pt[1]) && pt[0] < (p[j][0] - p[i][0]) * (pt[1] - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c;
+  }
+  return c;
+}
+function minWidth(p) {
+  let best = Infinity;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 1e-6) continue;
+    const nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L;
+    let lo = Infinity, hi = -Infinity;
+    for (const q of p) { const d = (q[0] - a[0]) * nx + (q[1] - a[1]) * ny; lo = Math.min(lo, d); hi = Math.max(hi, d); }
+    best = Math.min(best, hi - lo);
+  }
+  return best;
+}
+function clean(pts, closed) {
+  const out = [];
+  for (const q of pts) { const l = out[out.length - 1]; if (!l || Math.hypot(q[0] - l[0], q[1] - l[1]) > 0.002) out.push(q); }
+  if (out.length > 2 && Math.hypot(out[0][0] - out.at(-1)[0], out[0][1] - out.at(-1)[1]) < 0.01) { out.pop(); closed = true; }
+  return { p: out, c: closed && out.length > 2 };
+}
+// Décalage avec joints en onglet : renvoie un quadrilatère par segment
+function wallQuads(p, closed, t, side) {
+  const n = p.length, segN = closed ? n : n - 1;
+  const nr = [];
+  for (let i = 0; i < segN; i++) {
+    const a = p[i], b = p[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    nr.push([-(b[1] - a[1]) / L, (b[0] - a[0]) / L]);
+  }
+  const s = closed && area(p) < 0 ? -1 : 1;
+  let k1, k2;
+  if (!closed || side === 'centre') { k1 = -t / 2; k2 = t / 2; }
+  else if (side === 'int') { k1 = 0; k2 = t * s; } else { k1 = 0; k2 = -t * s; }
+  const off = (i, k) => {
+    const prev = closed ? nr[(i - 1 + segN) % segN] : nr[i - 1], next = closed ? nr[i % segN] : nr[i];
+    const q = p[i % n];
+    if (!prev || !next) { const m = prev || next; return [q[0] + m[0] * k, q[1] + m[1] * k]; }
+    let mx = prev[0] + next[0], my = prev[1] + next[1]; const ml = Math.hypot(mx, my);
+    if (ml < 1e-6) return [q[0] + next[0] * k, q[1] + next[1] * k];
+    mx /= ml; my /= ml;
+    const d = Math.max(0.25, mx * next[0] + my * next[1]);
+    return [q[0] + mx * k / d, q[1] + my * k / d];
+  };
+  const quads = [];
+  for (let i = 0; i < segN; i++) quads.push({ a: p[i], b: p[(i + 1) % n], q: [off(i, k1), off(i + 1, k1), off(i + 1, k2), off(i, k2)] });
+  return { quads, k1, k2 };
+}
+function onFace(a, b, faces, tol) {
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  for (const f of faces) {
+    const fx = f[1][0] - f[0][0], fy = f[1][1] - f[0][1], FL = Math.hypot(fx, fy);
+    if (FL < 1e-6) continue;
+    const ux = fx / FL, uy = fy / FL;
+    if (Math.abs(((b[0] - a[0]) * uy - (b[1] - a[1]) * ux) / (L || 1)) > 0.05) continue;
+    const ok = [a, b].every(q => {
+      const dx = q[0] - f[0][0], dy = q[1] - f[0][1], t = dx * ux + dy * uy;
+      return Math.abs(dx * uy - dy * ux) < tol && t > -tol && t < FL + tol;
+    });
+    if (ok) return true;
+  }
+  return false;
+}
+
+/* ---------- Textures procédurales ---------- */
+const texCache = {};
+function rnd(seed) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647; }
+function makeTex(kind) {
+  if (texCache[kind]) return texCache[kind];
+  const N = 256, cv = document.createElement('canvas'); cv.width = cv.height = N;
+  const g = cv.getContext('2d'), r = rnd(kind.length * 977 + 13);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, N, N);
+  const speck = (n, a, sz) => { for (let i = 0; i < n; i++) { const v = 200 + r() * 55 | 0; g.fillStyle = `rgba(${v - 60},${v - 60},${v - 60},${a})`; g.fillRect(r() * N, r() * N, sz, sz); } };
+  if (kind === 'crepi') speck(5000, 0.25, 2);
+  if (kind === 'herbe') { for (let i = 0; i < 6000; i++) { const v = r(); g.strokeStyle = `rgba(${40 + v * 60 | 0},${70 + v * 80 | 0},20,.5)`; const x = r() * N, y = r() * N; g.beginPath(); g.moveTo(x, y); g.lineTo(x + r() * 3 - 1.5, y - 4 - r() * 5); g.stroke(); } }
+  if (kind === 'planches') { for (let x = 0; x < N; x += 32) { g.fillStyle = `rgb(${215 + r() * 40 | 0},${215 + r() * 40 | 0},${215 + r() * 40 | 0})`; g.fillRect(x, 0, 32, N); g.fillStyle = '#5558'; g.fillRect(x, 0, 3, N); for (let k = 0; k < 14; k++) { g.fillStyle = '#7771'; g.fillRect(x + 4 + r() * 26, 0, 1, N); } } }
+  if (kind === 'tuiles') { for (let y = 0; y < N; y += 32) { g.fillStyle = '#ddd'; g.fillRect(0, y, N, 32); for (let x = (y / 32 % 2) * 16; x < N + 32; x += 32) { const v = 200 + r() * 55 | 0; g.fillStyle = `rgb(${v},${v},${v})`; g.beginPath(); g.ellipse(x, y + 16, 15, 16, 0, 0, Math.PI); g.fill(); } g.fillStyle = '#5556'; g.fillRect(0, y + 30, N, 3); } }
+  if (kind === 'parquet') { for (let y = 0; y < N; y += 32) { let x = -(r() * 120 | 0); while (x < N) { const w = 90 + r() * 80; const v = 190 + r() * 65 | 0; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(x, y, w, 32); g.fillStyle = '#4446'; g.fillRect(x, y, 2, 32); x += w; } g.fillStyle = '#4447'; g.fillRect(0, y, N, 2); } speck(800, 0.12, 1); }
+  if (kind === 'carrelage') { g.fillStyle = '#9999'; for (let k = 0; k <= N; k += 128) { g.fillRect(k - 2, 0, 4, N); g.fillRect(0, k - 2, N, 4); } speck(1500, 0.12, 2); }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return (texCache[kind] = t);
+}
+function makeMat(pi, col, rep) {
+  const P = PRESETS[pi] || PRESETS[6];
+  const m = new THREE.MeshStandardMaterial({ color: col || P.c, roughness: 0.88, metalness: 0 });
+  if (P.t) {
+    const t = makeTex(P.t).clone(); t.needsUpdate = true;
+    const s = 1 / (P.s || 1); t.repeat.set(s * (rep ? rep[0] : 1), s * (rep ? rep[1] : 1));
+    m.map = t;
+  }
+  return m;
+}
+
+/* ---------- Scène ---------- */
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+$('view').appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const SKY = new THREE.Color('#a9c8e8');
+scene.background = SKY;
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 500);
+const rig = new THREE.Group(); scene.add(rig); rig.add(camera);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+const hemi = new THREE.HemisphereLight('#dfeaf7', '#5d6b45', 1); scene.add(hemi);
+const sun = new THREE.DirectionalLight('#fff3df', 2.5); sun.position.set(-15, 25, 12);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 80 });
+sun.shadow.autoUpdate = false; sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.02;
+scene.add(sun, sun.target);
+const model = new THREE.Group(); scene.add(model);
+const lampG = new THREE.Group(); model.add(lampG);
+let built = new THREE.Group(); model.add(built);
+
+let elements = [], floors = [], selected = null, hidden = [], house = null, terrainMesh = null, linesG = null;
+
+function element(mesh, id, label, defP, rep) {
+  const o = S.el[id] || {};
+  mesh.material = makeMat(o.p ?? defP, o.c, rep);
+  mesh.userData = { id, label, defP, rep };
+  mesh.castShadow = mesh.receiveShadow = true;
+  mesh.visible = !o.h;
+  elements.push(mesh);
+  return mesh;
+}
+// polygone 2D (plan, m) extrudé verticalement
+function extrude(pts, base, h) {
+  const sh = new THREE.Shape(pts.map(q => new THREE.Vector2(q[0], q[1])));
+  const g = new THREE.ExtrudeGeometry(sh, { depth: h, bevelEnabled: false });
+  g.rotateX(-Math.PI / 2); g.translate(0, base, 0);
+  return new THREE.Mesh(g);
+}
+
+function autoRef() {
+  let best = null;
+  for (const e of PLAN.ents) {
+    if (!e.c) continue;
+    const L = S.layers[e.l]; if (!L || L.role !== 'mur') continue;
+    const a = Math.abs(area(e.p)) * (/ma[çc]on/i.test(e.l) ? 4 : 1);
+    if (!best || a > best.a) best = { a, e };
+  }
+  if (!best) return { x: 0, y: 0, r: 0 };
+  const p = best.e.p; let bi = 0, bl = 0;
+  for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length], l = Math.hypot(q[0] - p[i][0], q[1] - p[i][1]); if (l > bl) { bl = l; bi = i; } }
+  const q = p[(bi + 1) % p.length];
+  let r = Math.atan2(q[1] - p[bi][1], q[0] - p[bi][0]) * 180 / Math.PI;
+  while (r > 45) r -= 90; while (r <= -45) r += 90;
+  return { x: p[0][0], y: p[0][1], r: Math.round(r * 100) / 100 };
+}
+
+function build() {
+  model.remove(built); built.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose?.(); });
+  built = new THREE.Group(); model.add(built);
+  elements = []; floors = []; selected = null;
+  if (!S.ref) S.ref = autoRef();
+  const sc = PLAN.scale, R = -S.ref.r * Math.PI / 180, cr = Math.cos(R), sr = Math.sin(R);
+  const tf = q => { const x = (q[0] - S.ref.x) * sc, y = (q[1] - S.ref.y) * sc; return [x * cr - y * sr, x * sr + y * cr]; };
+  const LH = S.levelH / 100, SL = S.slab / 100;
+  const ents = PLAN.ents.map((e, i) => ({ i, l: e.l, ...clean(e.p.map(tf), e.c) })).filter(e => e.p.length > 1);
+  // terrain
+  let terrain = null;
+  for (const e of ents) {
+    const L = S.layers[e.l];
+    if (e.c && (L.role === 'terrain' || (L.role === 'auto' && Math.abs(area(e.p)) > 150)) && (!terrain || Math.abs(area(e.p)) > Math.abs(area(terrain.p)))) terrain = e;
+  }
+  terrainMesh = null;
+  if (terrain) {
+    const g = new THREE.ShapeGeometry(new THREE.Shape(terrain.p.map(q => new THREE.Vector2(q[0], q[1]))));
+    g.rotateX(-Math.PI / 2); g.translate(0, -0.02, 0);
+    const m = element(new THREE.Mesh(g), 'terrain', 'Terrain', 13);
+    m.castShadow = false; m.userData.floor = true; m.userData.terrain = true;
+    built.add(m); floors.push(m); terrainMesh = m;
+  }
+  // murs : contours épais d'abord, traits centrés ensuite (dédoublonnés)
+  const faces = [];
+  const walls = ents.filter(e => {
+    const L = S.layers[e.l];
+    if (e === terrain) return false;
+    if (L.role === 'mur') return true;
+    if (L.role === 'auto') return !terrain || inPoly(centroid(e.p), terrain.p);
+    return false;
+  }).sort((a, b) => (S.layers[a.l].side === 'centre') - (S.layers[b.l].side === 'centre'));
+  let env = null, inner = null;
+  for (const e of walls) {
+    const L = S.layers[e.l], t = Math.max(0.005, L.ep / 100);
+    const base = L.lvl === 'tous' ? 0 : (+L.lvl) * LH, h = L.lvl === 'tous' ? 2 * LH : LH - SL;
+    const lname = (L.lvl === 'tous' ? '' : LVLNAMES[+L.lvl] + ' · ') + e.l;
+    if (e.c && minWidth(e.p) < 0.45) {
+      built.add(element(extrude(e.p, base, h), `${e.l}#${e.i}`, `${lname} · élément plein`, L.p));
+      for (let k = 0; k < e.p.length; k++) faces.push([e.p[k], e.p[(k + 1) % e.p.length]]);
+      continue;
+    }
+    if (e.c && L.side !== 'centre' && L.lvl === 'tous') {
+      if (!env || Math.abs(area(e.p)) > Math.abs(area(env))) env = e.p;
+      if (!inner || Math.abs(area(e.p)) < Math.abs(area(inner))) inner = e.p;
+    }
+    const { quads } = wallQuads(e.p, e.c, t, L.side);
+    const centre = !e.c || L.side === 'centre';
+    quads.forEach((Q, k) => {
+      if (centre && onFace(Q.a, Q.b, faces, Math.max(0.04, t))) return;
+      const len = Math.hypot(Q.b[0] - Q.a[0], Q.b[1] - Q.a[1]);
+      if (len < 0.02) return;
+      built.add(element(extrude(Q.q, base, h), `${e.l}#${e.i}#${k}`, `${lname} · mur ${k + 1} (${len.toFixed(2)} m)`, L.p));
+      if (centre) faces.push([Q.a, Q.b]); else { faces.push([Q.q[0], Q.q[1]], [Q.q[3], Q.q[2]]); }
+    });
+  }
+  house = null;
+  if (env) {
+    // planchers
+    [0, 1, 2].forEach(k => {
+      const top = k * LH;
+      const m = element(extrude(inner, top - SL, SL), 'dalle#' + k, 'Plancher ' + LVLNAMES[k], k === 0 ? 4 : 3);
+      m.userData.floor = true; built.add(m); floors.push(m);
+    });
+    // repère de la maison (axes de la plus grande arête)
+    let bi = 0, bl = 0;
+    for (let i = 0; i < env.length; i++) { const q = env[(i + 1) % env.length], l = Math.hypot(q[0] - env[i][0], q[1] - env[i][1]); if (l > bl) { bl = l; bi = i; } }
+    const q0 = env[bi], q1 = env[(bi + 1) % env.length];
+    const ua = [(q1[0] - q0[0]) / bl, (q1[1] - q0[1]) / bl], ub = [-ua[1], ua[0]];
+    const ext = u => { let lo = Infinity, hi = -Infinity; for (const q of env) { const d = q[0] * u[0] + q[1] * u[1]; lo = Math.min(lo, d); hi = Math.max(hi, d); } return [lo, hi]; };
+    const ea = ext(ua), eb = ext(ub);
+    const ca = (ea[0] + ea[1]) / 2, cb = (eb[0] + eb[1]) / 2;
+    const C = [ua[0] * ca + ub[0] * cb, ua[1] * ca + ub[1] * cb];
+    house = { C, ua, ub, la: ea[1] - ea[0], lb: eb[1] - eb[0], LH };
+    if (S.roof.on) buildRoof(house, LH);
+  }
+  // traits de construction
+  linesG = new THREE.Group(); linesG.visible = S.lines; built.add(linesG);
+  for (const e of ents) {
+    const L = S.layers[e.l];
+    if (L.role !== 'lignes') continue;
+    const y = (L.lvl === 'tous' ? 0 : +L.lvl) * LH + 0.006;
+    const pts = e.p.map(q => new THREE.Vector3(q[0], y, -q[1]));
+    if (e.c) pts.push(pts[0].clone());
+    const col = L.lvl === '0' ? '#3fa7b5' : L.lvl === '1' ? '#5bbf5b' : '#5b7fe0';
+    linesG.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: col })));
+  }
+  placeLamps(); applyLights(); applyOpacity(); updateSelUI();
+  sun.shadow.needsUpdate = true;
+  $('planInfo').textContent = `${PLAN.name} : ${PLAN.ents.length} entités, ${Object.keys(S.layers).length} calques, ${elements.length} éléments 3D générés.`;
+}
+
+function buildRoof(H, LH) {
+  const { p, o, k, d } = S.roof;
+  const r = d === 'a' ? H.ua : H.ub, Lr = d === 'a' ? H.la : H.lb, Wc = d === 'a' ? H.lb : H.la;
+  const P = p * Math.PI / 180, ov = o / 100, base = 2 * LH, he = base + k / 100;
+  const hr = he + (Wc / 2) * Math.tan(P), hlow = he - ov * Math.tan(P), Ls = (Wc / 2 + ov) / Math.cos(P);
+  const g = new THREE.Group();
+  g.position.set(H.C[0], 0, -H.C[1]);
+  g.rotation.y = Math.atan2(r[1], r[0]);
+  [1, -1].forEach((s, i) => {
+    const m = element(new THREE.Mesh(new THREE.BoxGeometry(Lr + 2 * ov, 0.2, Ls)), 'toit#' + i, 'Toiture · pan ' + (i + 1), 2, [Lr + 2 * ov, Ls]);
+    m.position.set(0, (hr + hlow) / 2 + 0.1, s * (Wc / 2 + ov) / 2);
+    m.rotation.x = s * P;
+    g.add(m);
+  });
+  const tg = 0.2;
+  [1, -1].forEach((s, i) => {
+    const sh = [[-Wc / 2, base], [Wc / 2, base], [Wc / 2, he], [0, hr], [-Wc / 2, he]];
+    const geo = new THREE.ExtrudeGeometry(new THREE.Shape(sh.map(q => new THREE.Vector2(q[0], q[1]))), { depth: tg, bevelEnabled: false });
+    const m = element(new THREE.Mesh(geo), 'pignon#' + i, 'Pignon ' + (i + 1), 1);
+    m.rotation.y = Math.PI / 2;
+    m.position.x = s > 0 ? Lr / 2 - tg : -Lr / 2;
+    g.add(m);
+  });
+  if (k > 0) [1, -1].forEach((s, i) => {
+    const m = element(new THREE.Mesh(new THREE.BoxGeometry(Lr - 2 * tg, he - base, tg)), 'comble#' + i, 'Mur de comble ' + (i + 1), 0, [Lr, he - base]);
+    m.position.set(0, (base + he) / 2, s * (Wc / 2 - tg / 2));
+    g.add(m);
+  });
+  built.add(g);
+}
+
+/* ---------- Lumières ---------- */
+const lamps = [0, 1, 2].map(() => {
+  const l = new THREE.PointLight('#fff', 50, 0, 2);
+  const b = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 8), new THREE.MeshBasicMaterial({ color: '#fff' }));
+  l.add(b); lampG.add(l); return l;
+});
+function kelvin(K) {
+  const t = K / 100; let r, g, b;
+  r = t <= 66 ? 255 : 329.7 * Math.pow(t - 60, -0.1332);
+  g = t <= 66 ? 99.47 * Math.log(t) - 161.1 : 288.1 * Math.pow(t - 60, -0.0755);
+  b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5 * Math.log(t - 10) - 305;
+  const c = v => Math.max(0, Math.min(255, v)) / 255;
+  return new THREE.Color(c(r), c(g), c(b));
+}
+function placeLamps() {
+  if (!house) return;
+  const LH = S.levelH / 100, C = house.C;
+  const def = [[C[0] - house.ua[0] * 1.5, LH - S.slab / 100 - 0.15, C[1] - house.ua[1] * 1.5], [C[0], 2 * LH - S.slab / 100 - 0.15, C[1]], [C[0], 2 * LH + 1.8, C[1]]];
+  lamps.forEach((l, i) => { const p = S.lamps[i].pos; if (p) l.position.set(p[0], p[1], p[2]); else l.position.set(def[i][0], def[i][1], -def[i][2]); });
+}
+function applyLights() {
+  sun.intensity = S.sun; hemi.intensity = S.amb;
+  sun.castShadow = S.shadow;
+  lamps.forEach((l, i) => {
+    const L = S.lamps[i], c = kelvin(L.k);
+    l.visible = L.on; l.color = c; l.intensity = L.lm / (4 * Math.PI);
+    l.children[0].material.color = c;
+  });
+  sun.shadow.needsUpdate = true;
+}
+
+/* ---------- Opacité (réalité mixte) ---------- */
+let inAR = false;
+function applyOpacity() {
+  const o = inAR ? S.opa : 1;
+  for (const m of elements) { m.material.transparent = o < 0.999; m.material.opacity = o; m.material.needsUpdate = true; }
+  if (terrainMesh) terrainMesh.visible = !inAR && !(S.el.terrain || {}).h;
+}
+
+/* ---------- Sélection ---------- */
+function select(m) {
+  if (selected) selected.material.emissive.setHex(0x000000);
+  selected = m;
+  if (m) { m.material.emissive.setHex(0x2a3550); }
+  updateSelUI(); menuDirty = true;
+}
+function setEl(id, patch) { S.el[id] = Object.assign(S.el[id] || {}, patch); save(); }
+function hideSel() { if (!selected) return; selected.visible = false; setEl(selected.userData.id, { h: true }); hidden.push(selected); select(null); sun.shadow.needsUpdate = true; }
+function undoHide() { const m = hidden.pop(); if (!m) return; m.visible = true; setEl(m.userData.id, { h: false }); select(m); sun.shadow.needsUpdate = true; }
+function showAll() { for (const m of elements) { if (m.userData.id === 'terrain' && inAR) continue; m.visible = true; if (S.el[m.userData.id]) S.el[m.userData.id].h = false; } hidden = []; save(); sun.shadow.needsUpdate = true; menuDirty = true; }
+function setMat(pi, col) {
+  if (!selected) return;
+  const u = selected.userData;
+  if (pi !== undefined) setEl(u.id, { p: pi, c: undefined });
+  if (col !== undefined) setEl(u.id, { c: col });
+  const o = S.el[u.id];
+  selected.material.dispose();
+  selected.material = makeMat(o.p ?? u.defP, o.c, u.rep);
+  select(selected); applyOpacity();
+}
+function curPreset(m) { const o = S.el[m.userData.id] || {}; return o.p ?? m.userData.defP; }
+function nextMat() { if (selected) setMat((curPreset(selected) + 1) % PRESETS.length); }
+function updateSelUI() {
+  $('sel').textContent = selected ? selected.userData.label : 'Aucun (clique sur un mur, un sol ou le toit)';
+  if (selected) { $('selMat').value = curPreset(selected); $('selCol').value = '#' + selected.material.color.getHexString(THREE.SRGBColorSpace); }
+}
+
+/* ---------- Interface 2D ---------- */
+const opt = (arr, v) => arr.map(([k, t]) => `<option value="${k}"${k == v ? ' selected' : ''}>${t}</option>`).join('');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const presetOpts = v => opt(PRESETS.map((p, i) => [i, p.n]), v);
+$('selMat').innerHTML = presetOpts(0);
+let rebuildT;
+const rebuild = () => { save(); clearTimeout(rebuildT); rebuildT = setTimeout(build, 120); };
+function renderUI() {
+  $('refX').value = S.ref ? S.ref.x.toFixed(1) : ''; $('refY').value = S.ref ? S.ref.y.toFixed(1) : ''; $('refR').value = S.ref ? S.ref.r : '';
+  $('lvlH').value = S.levelH; $('slab').value = S.slab; $('showLines').checked = S.lines;
+  $('roofOn').checked = S.roof.on; $('roofP').value = S.roof.p; $('roofO').value = S.roof.o; $('roofK').value = S.roof.k; $('roofD').value = S.roof.d;
+  $('sun').value = S.sun; $('amb').value = S.amb; $('shadow').checked = S.shadow; $('opa').value = S.opa;
+  $('layers').innerHTML = Object.entries(S.layers).map(([n, L], i) => `<div class="lay" data-n="${i}"><b>${esc(n)}</b><div class="g">
+    <select data-k="role" aria-label="Rôle">${opt(ROLES, L.role)}</select>
+    <select data-k="lvl" aria-label="Niveau">${opt(LEVELS, L.lvl)}</select>
+    <select data-k="side" aria-label="Côté">${opt(SIDES, L.side)}</select>
+    <label style="margin:0">Ép. cm <input data-k="ep" type="number" step="1" value="${L.ep}" style="width:70px"></label>
+    <select data-k="p" aria-label="Matière" style="grid-column:1/-1">${presetOpts(L.p)}</select></div></div>`).join('');
+  $('lamps').innerHTML = S.lamps.map((L, i) => `<div class="lay" data-l="${i}"><b>Lampe ${i + 1} (${['RDC', 'E1', 'combles'][i]} par défaut)</b>
+    <label>Allumée <input type="checkbox" data-k="on"${L.on ? ' checked' : ''}></label>
+    <label>Flux (lm) <input type="range" data-k="lm" min="0" max="4000" step="50" value="${L.lm}"></label>
+    <label>Teinte (K) <input type="range" data-k="k" min="1800" max="6500" step="100" value="${L.k}"></label></div>`).join('');
+}
+$('layers').addEventListener('change', e => {
+  const d = e.target.closest('[data-n]'); if (!d) return;
+  const n = Object.keys(S.layers)[+d.dataset.n], k = e.target.dataset.k;
+  S.layers[n][k] = k === 'ep' || k === 'p' ? +e.target.value : e.target.value;
+  if (k === 'p') { for (const id in S.el) if (id.startsWith(n + '#')) delete S.el[id].p; }
+  rebuild();
+});
+$('lamps').addEventListener('input', e => {
+  const d = e.target.closest('[data-l]'); if (!d) return;
+  const L = S.lamps[+d.dataset.l], k = e.target.dataset.k;
+  L[k] = k === 'on' ? e.target.checked : +e.target.value; applyLights(); save(); menuDirty = true;
+});
+const num = (id, f) => $(id).addEventListener('change', e => { const v = parseFloat(e.target.value); if (!isNaN(v)) { f(v); rebuild(); } });
+num('refX', v => S.ref.x = v); num('refY', v => S.ref.y = v); num('refR', v => S.ref.r = v);
+num('lvlH', v => S.levelH = Math.max(150, v)); num('slab', v => S.slab = Math.max(1, v));
+num('roofP', v => S.roof.p = Math.min(75, Math.max(5, v))); num('roofO', v => S.roof.o = Math.max(0, v)); num('roofK', v => S.roof.k = Math.max(0, v));
+$('roofD').addEventListener('change', e => { S.roof.d = e.target.value; rebuild(); });
+$('roofOn').addEventListener('change', e => { S.roof.on = e.target.checked; rebuild(); });
+$('showLines').addEventListener('change', e => { S.lines = e.target.checked; if (linesG) linesG.visible = S.lines; save(); });
+$('bRefAuto').onclick = () => { S.ref = null; build(); renderUI(); save(); frame(); };
+$('sun').addEventListener('input', e => { S.sun = +e.target.value; applyLights(); save(); });
+$('amb').addEventListener('input', e => { S.amb = +e.target.value; applyLights(); save(); });
+$('shadow').addEventListener('change', e => { S.shadow = e.target.checked; applyLights(); save(); });
+$('opa').addEventListener('input', e => { S.opa = +e.target.value; applyOpacity(); save(); });
+$('selMat').addEventListener('change', e => setMat(+e.target.value));
+$('selCol').addEventListener('input', e => setMat(undefined, e.target.value));
+$('bHide').onclick = hideSel; $('bUndo').onclick = undoHide; $('bShow').onclick = showAll;
+$('bPanel').onclick = () => $('panel').classList.toggle('off');
+if (innerWidth < 800) $('panel').classList.add('off');
+$('bReset').onclick = () => { try { localStorage.removeItem(key()); } catch (e) {} loadS(); build(); renderUI(); frame(); };
+$('file').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  if (/\.dwg$/i.test(f.name)) { msg('Le DWG n\'est pas encore lu directement dans le navigateur : enregistre-le en DXF (AutoCAD, ou ODA File Converter, gratuit) puis charge le DXF.'); return; }
+  try {
+    const r = parseDXF(await f.text());
+    if (!r.ents.length) throw new Error('aucune polyligne ni ligne trouvée');
+    PLAN = { name: f.name.replace(/\.dxf$/i, ''), scale: r.scale, ents: r.ents };
+    loadS(); build(); renderUI(); frame();
+    msg(`${f.name} chargé : ${r.ents.length} entités (unités ${{ 1: 'pouces', 4: 'mm', 5: 'cm', 6: 'm' }[r.units] || 'inconnues, cm supposés'}).`);
+  } catch (err) { msg('Lecture du DXF impossible : ' + err.message); }
+});
+
+/* ---------- Clic souris (bureau) ---------- */
+const ray = new THREE.Raycaster();
+let down = null;
+renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+  const v = new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(v, camera);
+  const hit = ray.intersectObjects(elements.filter(m => m.visible), false)[0];
+  select(hit && !hit.object.userData.terrain ? hit.object : null);
+});
+function frame() {
+  if (!house) return;
+  const c = new THREE.Vector3(house.C[0], 2.5, -house.C[1]);
+  controls.target.copy(c);
+  camera.position.set(c.x - 13, 12, c.z + 15);
+  controls.update();
+}
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+/* ---------- Menu VR (main gauche) ---------- */
+const MW = 512, MH = 780;
+const mcv = document.createElement('canvas'); mcv.width = MW; mcv.height = MH;
+const mtex = new THREE.CanvasTexture(mcv); mtex.colorSpace = THREE.SRGBColorSpace;
+const menu = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2 * MH / MW), new THREE.MeshBasicMaterial({ map: mtex, transparent: true, depthTest: false }));
+menu.renderOrder = 10;
+menu.position.set(0, 0.05, -0.12); menu.rotation.x = -0.9;
+let menuDirty = true, hover = -1, levelIdx = 0, seated = false, align = false;
+const LEVEL_SPOTS = ['Extérieur', 'RDC', 'E1', 'E2'];
+const lampStep = d => { for (const L of S.lamps) L.lm = Math.max(0, Math.min(4000, L.lm + d)); applyLights(); save(); };
+let lampPick = 0;
+const BTN = [
+  ['Masquer l\'élément', hideSel], ['Annuler masquage', undoHide],
+  ['Matière suivante', nextMat], ['Tout réafficher', showAll],
+  ['Niveau suivant', () => goLevel((levelIdx + 1) % 4)], [() => seated ? 'Mode debout' : 'Mode assis', () => { seated = !seated; applyHeight(); }],
+  ['Lampes on/off', () => { const on = !S.lamps.some(l => l.on); S.lamps.forEach(l => l.on = on); applyLights(); save(); }], [() => `Placer lampe ${lampPick + 1} ici`, placeLampHere],
+  ['Lampes −', () => lampStep(-150)], ['Lampes +', () => lampStep(150)],
+  ['Soleil −', () => { S.sun = Math.max(0, S.sun - 0.5); applyLights(); save(); }], ['Soleil +', () => { S.sun = Math.min(6, S.sun + 0.5); applyLights(); save(); }],
+  ['Opacité −', () => { S.opa = Math.max(0.1, +(S.opa - 0.1).toFixed(2)); applyOpacity(); save(); }], ['Opacité +', () => { S.opa = Math.min(1, +(S.opa + 0.1).toFixed(2)); applyOpacity(); save(); }],
+  [() => align ? 'Recaler : ACTIF' : 'Recaler maquette', () => { align = !align; }], [() => S.lines ? 'Masquer traits' : 'Afficher traits', () => { S.lines = !S.lines; if (linesG) linesG.visible = S.lines; save(); }],
+];
+const BY = 190, BHt = 62, BG = 8;
+function drawMenu() {
+  const g = mcv.getContext('2d');
+  g.clearRect(0, 0, MW, MH);
+  g.fillStyle = 'rgba(20,23,26,0.92)'; g.beginPath(); g.roundRect(0, 0, MW, MH, 24); g.fill();
+  g.fillStyle = '#e0a458'; g.font = '600 30px system-ui,sans-serif'; g.fillText('Visite de la maison', 24, 46);
+  g.fillStyle = '#eef0f2'; g.font = '22px system-ui,sans-serif';
+  const sl = selected ? selected.userData.label : 'Aucune sélection';
+  g.fillText(sl.length > 38 ? sl.slice(0, 37) + '…' : sl, 24, 84);
+  g.fillStyle = '#9aa3ab';
+  g.fillText(`Position : ${LEVEL_SPOTS[levelIdx]}${seated ? ' · assis' : ''}`, 24, 118);
+  g.fillText(`Lampes ${S.lamps[0].lm} lm · Soleil ${S.sun.toFixed(1)} · Opacité ${Math.round(S.opa * 100)} %`, 24, 150);
+  BTN.forEach((b, i) => {
+    const x = 16 + (i % 2) * 244, y = BY + Math.floor(i / 2) * (BHt + BG);
+    g.fillStyle = i === hover ? '#e0a458' : '#2b3238';
+    g.beginPath(); g.roundRect(x, y, 236, BHt, 12); g.fill();
+    g.fillStyle = i === hover ? '#1a1206' : '#eef0f2'; g.font = '600 22px system-ui,sans-serif';
+    g.fillText(typeof b[0] === 'function' ? b[0]() : b[0], x + 14, y + 39);
+  });
+  mtex.needsUpdate = true; menuDirty = false;
+}
+function menuButtonAt(uv) {
+  const px = uv.x * MW, py = (1 - uv.y) * MH;
+  const col = px < 256 ? 0 : 1, row = Math.floor((py - BY) / (BHt + BG));
+  if (py < BY || row < 0 || row >= BTN.length / 2 || (py - BY) % (BHt + BG) > BHt) return -1;
+  return row * 2 + col;
+}
+
+/* ---------- Contrôleurs XR ---------- */
+const ctrls = [0, 1].map(i => {
+  const c = renderer.xr.getController(i), g = renderer.xr.getControllerGrip(i);
+  rig.add(c, g);
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: '#ffd28a' }));
+  line.scale.z = 8; c.add(line);
+  g.add(new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.1), new THREE.MeshStandardMaterial({ color: '#30363c' })));
+  const o = { c, g, line, hand: null, gp: null, prev: [] };
+  c.addEventListener('connected', e => {
+    o.hand = e.data.handedness; o.gp = e.data.gamepad;
+    if (o.hand === 'left') { g.add(menu); line.visible = false; }
+  });
+  c.addEventListener('disconnected', () => { o.gp = null; if (menu.parent === g) g.remove(menu); });
+  c.addEventListener('selectstart', () => onTrigger(o));
+  c.addEventListener('squeezestart', () => startDrag(o));
+  c.addEventListener('squeezeend', () => { drag = null; });
+  return o;
+});
+const tmpM = new THREE.Matrix4(), rayO = new THREE.Vector3(), rayD = new THREE.Vector3();
+function setRay(o) {
+  o.c.updateMatrixWorld();
+  tmpM.identity().extractRotation(o.c.matrixWorld);
+  rayO.setFromMatrixPosition(o.c.matrixWorld); rayD.set(0, 0, -1).applyMatrix4(tmpM);
+  ray.set(rayO, rayD); ray.far = 60;
+}
+function onTrigger(o) {
+  setRay(o);
+  if (menu.visible && menu.parent && menu.parent !== o.g) {
+    const h = ray.intersectObject(menu)[0];
+    if (h) { const b = menuButtonAt(h.uv); if (b >= 0) { BTN[b][1](); menuDirty = true; } return; }
+  }
+  const hit = ray.intersectObjects(elements.filter(m => m.visible), false)[0];
+  select(hit && !hit.object.userData.terrain ? hit.object : null);
+}
+const head = new THREE.Vector3();
+let floorY = 0;
+function applyHeight() { rig.position.y = floorY + (seated ? 0.5 : 0); }
+function moveHeadTo(x, z, fy) {
+  camera.getWorldPosition(head);
+  rig.position.x += x - head.x; rig.position.z += z - head.z;
+  floorY = fy; applyHeight();
+}
+function goLevel(i) {
+  levelIdx = i;
+  if (!house) return;
+  model.updateMatrixWorld();
+  const LH = S.levelH / 100;
+  let p;
+  if (i === 0) { const d = Math.max(house.la, house.lb) / 2 + 6; p = new THREE.Vector3(house.C[0] - house.ub[0] * d, 0, -(house.C[1] - house.ub[1] * d)); }
+  else p = new THREE.Vector3(house.C[0] + house.ua[0] * 1.2, (i - 1) * LH, -(house.C[1] + house.ua[1] * 1.2));
+  p.applyMatrix4(model.matrixWorld);
+  moveHeadTo(p.x, p.z, p.y);
+  menuDirty = true;
+}
+function placeLampHere() {
+  const o = ctrls.find(c => c.hand === 'right') || ctrls[0];
+  const w = new THREE.Vector3(); o.c.getWorldPosition(w);
+  model.worldToLocal(w);
+  S.lamps[lampPick].pos = [w.x, w.y, w.z]; S.lamps[lampPick].on = true;
+  lampPick = (lampPick + 1) % 3;
+  placeLamps(); applyLights(); save();
+}
+let drag = null;
+function startDrag(o) {
+  if (!(inAR || align)) return;
+  o.c.updateMatrixWorld();
+  const p = new THREE.Vector3().setFromMatrixPosition(o.c.matrixWorld);
+  const yaw = new THREE.Euler().setFromRotationMatrix(tmpM.extractRotation(o.c.matrixWorld), 'YXZ').y;
+  drag = { o, p0: p, yaw0: yaw, m0: model.position.clone(), r0: model.rotation.y };
+}
+function updateDrag() {
+  if (!drag) return;
+  const c = drag.o.c; c.updateMatrixWorld();
+  const p = new THREE.Vector3().setFromMatrixPosition(c.matrixWorld);
+  const yaw = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().extractRotation(c.matrixWorld), 'YXZ').y;
+  const dy = yaw - drag.yaw0;
+  const rel = drag.m0.clone().sub(drag.p0); rel.applyAxisAngle(new THREE.Vector3(0, 1, 0), dy);
+  model.position.copy(p).add(rel);
+  model.rotation.y = drag.r0 + dy;
+  sun.shadow.needsUpdate = true;
+}
+// téléportation
+const marker = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.25, 32), new THREE.MeshBasicMaterial({ color: '#e0a458', depthTest: false }));
+marker.rotation.x = -Math.PI / 2; marker.visible = false; marker.renderOrder = 9; scene.add(marker);
+let aiming = false, aimHit = null, snapReady = true;
+const btnEdge = (o, i) => { const v = !!(o.gp && o.gp.buttons[i] && o.gp.buttons[i].pressed); const was = o.prev[i]; o.prev[i] = v; return v && !was; };
+const fwd = new THREE.Vector3(), right = new THREE.Vector3();
+function xrInput(dt) {
+  for (const o of ctrls) {
+    if (!o.gp) continue;
+    const ax = o.gp.axes, x = ax[2] || 0, y = ax[3] || 0;
+    if (o.hand === 'left') {
+      if (Math.hypot(x, y) > 0.15) {
+        camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
+        right.set(-fwd.z, 0, fwd.x);
+        rig.position.addScaledVector(fwd, -y * 1.6 * dt).addScaledVector(right, x * 1.6 * dt);
+      }
+      if (btnEdge(o, 4)) menu.visible = !menu.visible;
+    } else {
+      if (btnEdge(o, 4)) hideSel();
+      if (btnEdge(o, 5)) undoHide();
+      // rotation par crans
+      if (Math.abs(x) > 0.7 && snapReady && !aiming) {
+        snapReady = false;
+        camera.getWorldPosition(head);
+        const a = (x > 0 ? -1 : 1) * Math.PI / 6;
+        rig.position.sub(head).applyAxisAngle(new THREE.Vector3(0, 1, 0), a).add(head);
+        rig.rotation.y += a;
+      }
+      if (Math.abs(x) < 0.3) snapReady = true;
+      // téléportation
+      if (y < -0.7) {
+        aiming = true; setRay(o);
+        const h = ray.intersectObjects(floors.filter(m => m.visible), false)[0];
+        aimHit = h && h.face && h.face.normal.y > 0.5 ? h.point.clone() : null;
+        marker.visible = !!aimHit; if (aimHit) marker.position.copy(aimHit).y += 0.01;
+      } else if (aiming && Math.abs(y) < 0.3) {
+        aiming = false; marker.visible = false;
+        if (aimHit) { moveHeadTo(aimHit.x, aimHit.z, aimHit.y); aimHit = null; }
+      }
+      // survol du menu
+      if (menu.parent && menu.visible) {
+        setRay(o); const h = ray.intersectObject(menu)[0];
+        const b = h ? menuButtonAt(h.uv) : -1;
+        if (b !== hover) { hover = b; menuDirty = true; }
+        o.line.scale.z = h ? h.distance : 8;
+      }
+    }
+  }
+}
+
+/* ---------- Sessions XR ---------- */
+let saved = null;
+async function startXR(mode) {
+  try {
+    const session = await navigator.xr.requestSession(mode, { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking', 'bounded-floor'] });
+    inAR = mode === 'immersive-ar';
+    saved = { pos: camera.position.clone(), q: camera.quaternion.clone() };
+    controls.enabled = false;
+    if (inAR) { scene.background = null; renderer.setClearColor(0x000000, 0); }
+    await renderer.xr.setSession(session);
+    rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+    applyOpacity(); menuDirty = true;
+    if (!inAR) setTimeout(() => goLevel(0), 300); else { floorY = 0; levelIdx = 1; }
+    session.addEventListener('end', () => {
+      inAR = false; scene.background = SKY; renderer.setClearColor(SKY, 1);
+      rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); seated = false; floorY = 0;
+      camera.position.copy(saved.pos); camera.quaternion.copy(saved.q);
+      controls.enabled = true; controls.update(); applyOpacity();
+    });
+  } catch (err) { msg('Impossible de démarrer la session : ' + err.message); }
+}
+$('bVR').onclick = () => startXR('immersive-vr');
+$('bAR').onclick = () => startXR('immersive-ar');
+async function checkXR() {
+  if (!navigator.xr) { msg('WebXR indisponible ici. Ouvre cette page dans le navigateur du Quest (et hors d\'un cadre intégré) pour entrer en VR. Aperçu 3D à la souris.'); return; }
+  const [vr, ar] = await Promise.all(['immersive-vr', 'immersive-ar'].map(m => navigator.xr.isSessionSupported(m).catch(() => false)));
+  $('bVR').disabled = !vr; $('bAR').disabled = !ar;
+  const framed = window.top !== window;
+  msg(vr ? (ar ? 'Casque détecté : « Entrer en VR » ou « Réalité mixte ».' : 'Casque détecté : « Entrer en VR ».') : framed ? 'WebXR non disponible dans ce cadre intégré. Aperçu 3D à la souris ; pour la VR, ouvre la version hébergée directement dans le navigateur du Quest.' : 'Aucun casque WebXR détecté : aperçu 3D à la souris. Sur le Quest, les boutons VR s\'activent.');
+}
+
+/* ---------- Boucle ---------- */
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(0.05, clock.getDelta());
+  if (renderer.xr.isPresenting) { xrInput(dt); updateDrag(); if (menuDirty) drawMenu(); }
+  else controls.update();
+  renderer.render(scene, camera);
+});
+
+loadS(); build(); renderUI(); frame(); save();
+window.__dbg = { S, build, camera, controls, elements: () => elements, select };
+checkXR();
+}
+</script>
+</body>
+</html>
